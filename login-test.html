@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Waikato Cleaning Services - login test</title>
+<style>
+:root{--bg:#f2f8ef;--card:#fff;--ink:#17301f;--line:#b9d0b4;--g:#2e7d32}
+@media (prefers-color-scheme:dark){:root{--bg:#13251a;--card:#1c3324;--ink:#e8f3e6;--line:#3d5c46;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.5 "Segoe UI",Roboto,Arial,sans-serif}
+main{max-width:420px;margin:0 auto;padding:20px}
+h1{font-size:24px;border-bottom:6px solid #e9d84a;padding-bottom:8px}
+input,button{box-sizing:border-box;width:100%;font:inherit;padding:12px;border-radius:12px;margin:4px 0 12px}
+input{border:1px solid var(--line);background:var(--card);color:var(--ink)}
+button{border:0;background:var(--g);color:#fff;font-weight:700;cursor:pointer}
+#out{white-space:pre-line;font-weight:600}
+</style></head><body><main>
+<h1>Waikato Cleaning Services</h1>
+<form id="f">
+<label for="e">Email</label><input id="e" type="email" required>
+<label for="p">Password</label><input id="p" type="password" required>
+<button>Sign in</button>
+</form>
+<p id="out" role="status"></p>
+</main>
+<script>
+const URL_ = 'https://jognwzaxviahetmsyqxp.supabase.co';
+const KEY = 'sb_publishable_U-qiQuveQqbiBGwQ961KJA_pPSbEDDU';
+const $ = id => document.getElementById(id);
+
+$('f').onsubmit = async ev => {
+  ev.preventDefault();
+  $('out').textContent = 'Signing in...';
+  try {
+    const r = await fetch(URL_ + '/auth/v1/token?grant_type=password', {
+      method: 'POST',
+      headers: { apikey: KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: $('e').value.trim(), password: $('p').value })
+    });
+    const a = await r.json();
+    if (!r.ok) throw new Error(a.msg || a.error_description || 'Sign in failed');
+
+    const q = await fetch(URL_ + '/rest/v1/profiles?select=id,name,role', {
+      headers: { apikey: KEY, Authorization: 'Bearer ' + a.access_token }
+    });
+    const rows = await q.json();
+    if (!q.ok) throw new Error(rows.message || 'Could not read profiles');
+
+    const me = rows.find(x => x.id === a.user.id);
+    if (!me) throw new Error('Signed in, but this user has no profile');
+    const others = rows.filter(x => x.id !== a.user.id).map(x => x.name + ' (' + x.role + ')');
+    $('out').textContent = 'Welcome ' + me.name + '\nRole: ' + me.role +
+      '\nOther people you can see: ' + (others.join(', ') || 'none');
+    $('p').value = '';
+  } catch (err) {
+    $('out').textContent = 'Problem: ' + err.message;
+  }
+};
+</script></body></html>
