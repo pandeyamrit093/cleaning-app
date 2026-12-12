@@ -12,6 +12,11 @@ jobs:
       KS_PASS: ${{ secrets.KEYSTORE_PASS }}
     steps:
       - uses: actions/checkout@v4
+      - name: Check files
+        run: |
+          for f in index.html extras.js daily.js; do test -f $f || { echo "MISSING $f in the main folder of the repo"; exit 1; }; done
+          grep -q jognwzaxviahetmsyqxp index.html || { echo "index.html is the OLD demo. Replace it with the Supabase version."; exit 1; }
+          ls -l index.html extras.js daily.js
       - uses: actions/setup-node@v4
         with: { node-version: 20 }
       - uses: actions/setup-java@v4
@@ -49,5 +54,5 @@ jobs:
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: waikato-cleaning-apk
+          name: waikato-cleaning-apk-run-${{ github.run_number }}
           path: app/waikato-cleaning.apk
