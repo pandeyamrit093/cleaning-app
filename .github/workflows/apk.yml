@@ -1,27 +1,58 @@
 name: Build APK
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [index.html, extras.js, daily.js, logo.png, .github/workflows/apk.yml]
 jobs:
   apk:
     runs-on: ubuntu-latest
+    env:
+      KS_B64: ${{ secrets.KEYSTORE_B64 }}
+      KS_PASS: ${{ secrets.KEYSTORE_PASS }}
     steps:
+      - uses: actions/checkout@v4
+      - name: Check files
+        run: |
+          for f in index.html extras.js daily.js; do test -f $f || { echo "MISSING $f in the main folder of the repo"; exit 1; }; done
+          grep -q jognwzaxviahetmsyqxp index.html || { echo "index.html is the OLD demo. Replace it with the Supabase version."; exit 1; }
+          ls -l index.html extras.js daily.js
       - uses: actions/setup-node@v4
         with: { node-version: 20 }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - name: Build
         run: |
-          mkdir app && cd app && mkdir www
-          echo '<p>No internet connection</p>' > www/index.html
+          mkdir app && cd app && mkdir www assets
+          cp ../index.html www/index.html
+          cp ../extras.js www/extras.js
+          cp ../daily.js www/daily.js
+          grep -q extras.js www/index.html || sed -i 's|</body>|<script src="extras.js"></script></body>|' www/index.html
+          grep -q daily.js www/index.html || sed -i 's|</body>|<script src="daily.js"></script></body>|' www/index.html
           npm init -y
           npm install @capacitor/core@6.2.0 @capacitor/cli@6.2.0 @capacitor/android@6.2.0
           cat > capacitor.config.json <<'JSON'
-          {"appId":"com.newtech.cleaning","appName":"Waikato Cleaning","webDir":"www",
-           "server":{"url":"https://pdfhunterr.com/cleaning-app/"}}
+          {"appId":"com.newtech.cleaning","appName":"Waikato Cleaning","webDir":"www"}
           JSON
           npx cap add android
-          sed -i 's|</manifest>|<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/><uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/></manifest>|' android/app/src/main/AndroidManifest.xml
-          cd android && ./gradlew assembleDebug
+          sed -i 's|</manifest>|<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/><uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/><uses-permission android:name="android.permission.CAMERA"/></manifest>|' android/app/src/main/AndroidManifest.xml
+          if [ -f ../logo.png ]; then
+            convert ../logo.png -resize 760x760 -background '#33344d' -gravity center -extent 1024x1024 assets/icon-only.png
+            npm install @capacitor/assets@3.0.5
+            npx capacitor-assets generate --android --iconBackgroundColor '#33344d' --iconBackgroundColorDark '#33344d' || echo "Icon step failed, using default icon"
+          fi
+          cd android
+          if [ -n "$KS_B64" ]; then
+            ./gradlew assembleRelease
+            echo "$KS_B64" | base64 -d > ../release.jks
+            BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+            $BT/zipalign -p 4 app/build/outputs/apk/release/app-release-unsigned.apk ../aligned.apk
+            $BT/apksigner sign --ks ../release.jks --ks-pass env:KS_PASS --out ../waikato-cleaning.apk ../aligned.apk
+          else
+            ./gradlew assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk ../waikato-cleaning.apk
+          fi
       - uses: actions/upload-artifact@v4
         with:
-          name: waikato-cleaning-apk
-          path: app/android/app/build/outputs/apk/debug/app-debug.apk
+          name: waikato-cleaning-apk-run-${{ github.run_number }}
+          path: app/waikato-cleaning.apk
