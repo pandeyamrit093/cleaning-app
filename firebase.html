@@ -54,6 +54,7 @@ const DAYS=['Mon','Tue','Wed','Thu','Fri','Sat','Sun','Fortnightly'];
 const SUPPLIES=['Toilet rolls','Hand towels','Tissue paper','Hand soap','Chemicals'];
 const ROLES={main:'Main owner',franchise:'Franchise',cleaner:'Cleaner',site:'Site owner (client)'};
 const WD=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][new Date().getDay()];
+const PLACES=['Main door','Reception','Lobby','Office area','Kitchen','Toilets','Bathroom','Changing room','Corridor'],opened=new Set();
 let me=null,loginRole=null,open=null,note='',picked=[],day=WD,needSetup=false,ready=false;
 let sites=[],people=[],visits=[],messages=[],extra=[],confirms=[],page={tasks:[],ticks:[],photos:[],contract:''};
 const app=document.getElementById('app'),LOGO=document.getElementById('logo').innerHTML;
@@ -105,7 +106,7 @@ async function loadSite(){
   const [tasks,ticks,photos]=await Promise.all([
     list(col('sites',open,'tasks')),
     list(col('sites',open,'ticks'),F.where('date','==',dateFor(day))),
-    list(col('sites',open,'photos'),F.orderBy('at','desc'),F.limit(12))]);
+    list(col('sites',open,'photos'),F.orderBy('at','desc'),F.limit(30))]);
   let contract='';
   if(me.role==='franchise'){const c=await F.getDoc(ref('sites',open,'private','contract'));contract=c.exists()?c.data().body:''}
   page={tasks:tasks.sort((a,b)=>a.order-b.order),ticks,photos,contract};
@@ -182,7 +183,14 @@ function sitePage(){
   if(!areas.length)h+=`<section><p class="mute">No areas or tasks yet.</p></section>`;
   if(boss)h+=`<section><h2>Add a task</h2>${field('area','Area, e.g. Reception','')}${field('task','Task, e.g. Wipe front table','')}<label class="task"><input type="checkbox" id="imp"><span>⚠ This is a must-do task</span></label>${btn('addt','','Add task','go')}</section><section><h2>🔒 Contract</h2><textarea id="contract" rows="5" aria-label="Contract" placeholder="Contract notes (only the franchise owner sees this)">${esc(page.contract)}</textarea>${btn('ctr','','Save contract')}</section>`;
   h+=`<section><h2>${cleaner?'Supply shortage and messages':'Messages'}</h2>${cleaner?`<div class="row">${SUPPLIES.map(x=>btn('pick',x,(picked.includes(x)?'✓ ':'')+x,picked.includes(x)?'on':'')).join('')}</div>`:''}${field('msg',cleaner?'Other item or message':'Write a message','')}${btn('send','',cleaner?'Report shortage':'Send message','go')}${msgList(messages.filter(m=>m.site===s.id))}</section>`;
-  h+=`<section><h2>Photos</h2>${cleaner||boss?`${field('plabel','Area, e.g. Kitchen after','')}<input type="file" data-photo accept="image/*" capture="environment" aria-label="Take a photo">`:''}<div class="row">${page.photos.map(p=>`<figure style="margin:0"><img src="${esc(p.data)}" alt="${esc(p.area||'Site photo')}" style="width:140px;border-radius:8px;display:block"><figcaption class="mute">${esc(p.area||'')} ${iso(p.at)}</figcaption></figure>`).join('')||'<span class="mute">No photos yet.</span>'}</div></section>`;
+  const here=messages.filter(m=>m.site===s.id);
+  h+=`<section><h2>Areas: photos and problems</h2>${PLACES.map((n,i)=>{
+    const ph=page.photos.filter(p=>p.area===n),pr=here.filter(m=>m.area===n),todo=pr.filter(m=>!m.fixed).length;
+    return `<details data-place="${n}" ${opened.has(n)?'open':''} style="border-top:1px solid #ddd;padding:6px 0"><summary style="min-height:36px;cursor:pointer"><b>${n}</b> <span class="mute">${ph.length?' · 📷 '+ph.length:''}${todo?' · ⚠ '+todo:''}</span></summary>
+    ${cleaner||boss?`<p class="mute">Add a photo</p><input type="file" data-photo="${n}" accept="image/*" capture="environment" aria-label="Photo of ${n}">`:''}
+    <div class="row">${ph.map(p=>`<figure style="margin:0"><img src="${esc(p.data)}" alt="${n}" style="width:140px;border-radius:8px;display:block"><figcaption class="mute">${iso(p.at)} ${clock(p.at)}</figcaption></figure>`).join('')}</div>
+    ${field('prob'+i,'Any problem here?','')}${btn('prob',i,'Report problem','go')}
+    ${pr.length?msgList(pr):''}</details>`}).join('')}</section>`;
   if(cleaner)h+=`<section><h2>Extra job on this site</h2>${field('xh','Hours, e.g. 1.5','')}${field('xn','What did you do?','')}${btn('xadd','','Save extra job','go')}</section>`;
   if(cleaner&&isToday)h+=btn('complete',s.id,!mine&&v.some(x=>x.by===me.id&&x.end)?'Site marked done ✓':'I completed this site','go');
   return h;
@@ -224,7 +232,7 @@ async function act(a,id){
   if(a==='out'){await A.signOut(auth);me=null;open=null;loginRole=null;sites=[];people=[];return}
   if(a==='reload'){await load();return}
   if(a==='day'){day=id;return}
-  if(a==='open'){open=id;picked=[];await load();scrollTo(0,0);return}
+  if(a==='open'){opened.clear();open=id;picked=[];await load();scrollTo(0,0);return}
   if(a==='pick'){picked=picked.includes(id)?picked.filter(x=>x!==id):[...picked,id];return}
   if(a==='csv'){const rows=sheetText(me.id).split('\n').map(l=>l.split(', ').map(c=>'"'+c.replace(/"/g,'""').replace(/^[=+\-@]/,"'$&")+'"').join(',')).join('\r\n');
     const l=document.createElement('a');l.href=URL.createObjectURL(new Blob(['﻿'+rows],{type:'text/csv'}));l.download='my-week-'+iso(monday())+'.csv';l.click();return}
@@ -247,6 +255,8 @@ async function act(a,id){
   if(a==='ctr')await F.setDoc(sub('private','contract'),{body:document.getElementById('contract').value});
   if(a==='send'){const body=[...picked,val('msg')].filter(Boolean).join(', ').slice(0,1000);if(!body)throw new Error('Tap an item or type a message first.');
     await F.addDoc(col('sites',open,'messages'),{by:me.id,by_name:me.name,body,fixed:false,at:now()});picked=[]}
+  if(a==='prob'){const text=val('prob'+id);if(!text)throw new Error('Type the problem first.');
+    await F.addDoc(col('sites',open,'messages'),{by:me.id,by_name:me.name,area:PLACES[id],body:(PLACES[id]+': '+text).slice(0,1000),fixed:false,at:now()});note='Problem reported ✓'}
   if(a==='fixed'){const [sid,mid]=id.split('|');await F.updateDoc(ref('sites',sid,'messages',mid),{fixed:true})}
   if(a==='xadd'){const h=+val('xh');if(!(h>0&&h<=24))throw new Error('Type the extra hours, such as 1 or 1.5.');
     await F.addDoc(col('sites',open,'extra'),{by:me.id,hours:h,note:val('xn'),date:today()});note='Extra job saved ✓'}
@@ -277,7 +287,7 @@ async function act(a,id){
 }
 const PLAIN={'auth/invalid-credential':'Wrong email or password.','auth/email-already-in-use':'That email already has a login. Use another email.','auth/invalid-email':'That email address is not valid.','auth/requires-recent-login':'Log out, log in again, then change the password.','permission-denied':'Not allowed. Check that the newest Rules are published in Firebase.','auth/network-request-failed':'No internet connection.','unavailable':'No internet connection.'};
 let busy=false;
-async function run(fn,sent){
+async function run(fn,sent,probSent){
   if(busy){draw();return}busy=true;note='';
   const before=open;let failed=false;
   try{await fn()}catch(e){console.error(e);note=PLAIN[e.code]||e.message;failed=true;scrollTo(0,0)}
@@ -285,20 +295,21 @@ async function run(fn,sent){
   if(open===before)app.querySelectorAll('input[id]:not([type=checkbox]),textarea#imp_text').forEach(i=>typed[i.id]=i.value);
   const imp=document.getElementById('imp'),must=imp&&imp.checked;
   draw();
-  const clear=failed?[]:({send:['msg'],addt:['task'],newpass:['newpass'],addsite:['nsite','naddr','nhrs','ntime'],addp:['pname','pemail','ppass'],xadd:['xh','xn'],import:['imp_text']})[sent]||[];
+  const clear=failed?[]:({send:['msg'],addt:['task'],newpass:['newpass'],addsite:['nsite','naddr','nhrs','ntime'],addp:['pname','pemail','ppass'],xadd:['xh','xn'],import:['imp_text'],prob:Array.from(PLACES,(n,i)=>'prob'+i).filter(k=>k===probSent)})[sent]||[];
   for(const k in typed){const i=document.getElementById(k);if(i&&!clear.includes(k))i.value=typed[k]}
   if(must&&(failed||sent!=='addt')&&document.getElementById('imp'))document.getElementById('imp').checked=true;
   busy=false;
 }
 const shrink=f=>new Promise((ok,no)=>{const i=new Image();i.onload=()=>{const k=Math.min(1,800/Math.max(i.width,i.height)),c=document.createElement('canvas');c.width=i.width*k;c.height=i.height*k;c.getContext('2d').drawImage(i,0,0,c.width,c.height);let q=.7,d=c.toDataURL('image/jpeg',q);while(d.length>350000&&q>.2)d=c.toDataURL('image/jpeg',q-=.1);d.length<400000?ok(d):no(new Error('Photo is too large.'))};i.onerror=()=>no(new Error('Could not read that photo.'));i.src=URL.createObjectURL(f)});
 
-app.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b)run(()=>act(b.dataset.a,b.dataset.id),b.dataset.a)});
+app.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b)run(()=>act(b.dataset.a,b.dataset.id),b.dataset.a,'prob'+b.dataset.id)});
+app.addEventListener('toggle',e=>{const n=e.target.dataset.place;if(n)e.target.open?opened.add(n):opened.delete(n)},true);
 app.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='password'&&!needSetup)run(()=>act('in'))});
 app.addEventListener('change',e=>{
   const task=e.target.dataset.tick,file=e.target.hasAttribute('data-photo')&&e.target.files[0];
   if(task){const on=e.target.checked,r=ref('sites',open,'ticks',task+'_'+me.id+'_'+today());
     run(async()=>{if(on)await F.setDoc(r,{task,by:me.id,by_name:me.name,date:today()});else await F.deleteDoc(r);await loadSite()})}
-  if(file){const area=val('plabel');run(async()=>{await F.addDoc(col('sites',open,'photos'),{by:me.id,area,data:await shrink(file),at:now()});await loadSite();note='Photo saved ✓'},'photo')}
+  if(file){const area=e.target.dataset.photo;run(async()=>{await F.addDoc(col('sites',open,'photos'),{by:me.id,area,data:await shrink(file),at:now()});await loadSite();note='Photo saved ✓'},'photo')}
 });
 
 draw();
