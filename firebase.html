@@ -75,16 +75,44 @@ function chatBox(){
   return `<section><h2>Team chat</h2><label class="mute">Send to <select id="chatto" style="min-height:40px">${[{id:'all',name:'Everyone'},...mates].map(p=>`<option value="${p.id}" ${chatTo===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label>${field('chattext','Write a message','')}${btn('chat','','Send','go')}${chat.map(m=>`<div><b>${esc(m.by===me.id?'You':m.by_name)}</b> <span class="mute">to ${esc(nm(m.to))}, ${iso(m.at)} ${clock(m.at)}</span><div>${esc(m.body)}</div></div>`).join('')||'<p class="mute">No messages yet.</p>'}</section>`;
 }
 const sheetBox=()=>me.role==='site'?'':`<section><h2>Timesheet for Excel</h2><label class="mute">Pay per hour, NZD (adult minimum is $${MINWAGE})<input type="number" step="0.05" min="0" id="rate" value="${rate}"></label>${btn('csv','0','Download this week')}${btn('csv','1','Download last week')}</section>`;
+const wd=d=>DAYS[(new Date(d+'T12:00').getDay()+6)%7];
+// Usual hours count by default (shared by the site's team) unless the cleaner changes that day.
+async function hoursRows(start){
+  const end=new Date(start);end.setDate(end.getDate()+7);
+  const dates=[];for(const d=new Date(start);d<end&&iso(d)<=today();d.setDate(d.getDate()+1))dates.push(iso(d));
+  const docs=me.role==='cleaner'?(await Promise.all(dates.map(d=>F.getDoc(ref('days',me.id+'_'+d))))).filter(x=>x.exists()).map(x=>x.data())
+    :await list(col('days'),...(me.role==='franchise'?[F.where('franchise_id','==',me.id)]:[]));
+  const ch={};for(const d of docs)ch[d.by+'_'+d.date]=d.changes||{};
+  const rows=[],usual=new Set();
+  for(const x of sites){
+    const crew=x.cleaner_ids||[];
+    if(x.hours>0&&x.days&&x.auto_from)for(const d of dates)if(d>=x.auto_from&&x.days.includes(wd(d)))for(const by of crew){
+      const c=(ch[by+'_'+d]||{})[x.id],h=c??Math.round(x.hours/crew.length*100)/100;usual.add(by+d+x.id);
+      rows.push({by,date:d,site:x.name,sid:x.id,auto:true,from:'',to:'',h,note:c==null?'Usual hours':c===0?'Not done':'Changed'})}
+    const [v,e]=await Promise.all([list(col('sites',x.id,'visits'),F.where('at','>=',F.Timestamp.fromDate(start))),list(col('sites',x.id,'extra'),F.where('date','>=',iso(start)))]);
+    for(const r of v)if(r.at<end&&!usual.has(r.by+iso(r.at)+x.id))rows.push({by:r.by,date:iso(r.at),site:x.name,from:clock(r.at),to:r.end?clock(r.end):'',h:r.end?Math.round((r.end-r.at)/36000)/100:'',note:r.end?'':'Not finished'});
+    for(const r of e)if(r.date<iso(end))rows.push({by:r.by,date:r.date,site:x.name,sid:x.id,eid:r.id,from:'',to:'',h:+r.hours,note:'Extra job: '+(r.note||'')});
+  }
+  return me.role==='cleaner'?rows.filter(r=>r.by===me.id):rows;
+}
+let week=[],hdate='',reminded=false;
+const total=a=>Math.round(a.reduce((t,r)=>t+(+r.h||0),0)*100)/100;
+function autoBox(){
+  const days=[];for(const d=monday();iso(d)<=today();d.setDate(d.getDate()+1))days.push(iso(d));
+  const d=days.includes(hdate)?hdate:today(),rows=week.filter(r=>r.date===d);
+  return `<section><h2>Check my hours</h2><select id="hdate" style="min-height:40px">${days.map(x=>`<option value="${x}" ${x===d?'selected':''}>${wd(x)} ${x}</option>`).join('')}</select>${rows.map(r=>{
+    if(r.auto){const i=`h_${r.sid}_${d}_${r.h}`;return `<div><b>${esc(r.site)}</b> <span class="mute">${r.note}</span>${field(i,'Hours',r.h,'number')}<div class="row">${btn('hset',r.sid+'|'+d+'|'+i,'Change hours')}${btn('hset',r.sid+'|'+d+'|0',"I didn't do it")}</div></div>`}
+    return `<div class="row"><span style="flex:1">${esc(r.site)}: ${r.h} h ${esc(r.note)}</span>${r.eid?btn('xdel',r.sid+'|'+r.eid,'Remove'):''}</div>`}).join('')||'<p class="mute">Nothing for this day.</p>'}<div><b>Day: ${total(rows)} h. This week: ${total(week)} h</b></div></section>`;
+}
+async function remind(){
+  const LN=window.Capacitor?.Plugins?.LocalNotifications;
+  if(!LN||reminded||me.role!=='cleaner')return;reminded=true;
+  try{if((await LN.requestPermissions()).display==='granted')await LN.schedule({notifications:[{id:1,title:'Check your hours',body:'Did you do all your sites today?',schedule:{on:{hour:18,minute:0},allowWhileIdle:true}}]})}catch(e){console.error(e)}
+}
 async function timesheet(back){
   const start=monday();start.setDate(start.getDate()-7*back);
-  const end=new Date(start);end.setDate(end.getDate()+7);
-  const rows=[];
-  for(const x of sites){
-    const [v,e]=await Promise.all([list(col('sites',x.id,'visits'),F.where('at','>=',F.Timestamp.fromDate(start))),list(col('sites',x.id,'extra'),F.where('date','>=',iso(start)))]);
-    for(const r of v)if(r.at<end)rows.push({by:r.by,date:iso(r.at),site:x.name,from:clock(r.at),to:r.end?clock(r.end):'',h:r.end?Math.round((r.end-r.at)/36000)/100:'',note:r.end?'':'Not finished'});
-    for(const r of e)if(r.date<iso(end))rows.push({by:r.by,date:r.date,site:x.name,from:'',to:'',h:+r.hours,note:'Extra job: '+(r.note||'')});
-  }
-  const mineOnly=me.role==='cleaner'?rows.filter(r=>r.by===me.id):rows;
+  const rows=await hoursRows(start);
+  const mineOnly=rows;
   if(!mineOnly.length)throw new Error('No hours recorded for that week.');
   const nameOf=id=>id===me.id?me.name:(people.find(p=>p.id===id)||{}).name||'Former staff';
   const out=[['Waikato Cleaning timesheet'],['Week starting',iso(start)]];
@@ -151,6 +179,8 @@ async function load(){
   if(role==='cleaner'){const d=await F.getDoc(ref('days',me.id+'_'+today()));if(d.exists())confirms=[{by:me.id,date:today(),at:d.data().at?.toDate()}]}
   if(role==='franchise')confirms=(await list(col('days'),w('franchise_id','==',me.id))).filter(c=>c.date===today());
   await loadChat();
+  if(me.role!=='site')week=await hoursRows(monday());
+  remind();
   if(open)await loadSite();
 }
 async function loadSite(){
@@ -188,8 +218,8 @@ function summary(id,from){
 const sheetText=id=>{const s=summary(id,iso(monday()));return [...s.v.map(r=>`${iso(r.at)}, ${siteName(r.site)}, ${clock(r.at)} to ${clock(r.end)}, ${hm(mins(r))}`),...s.e.map(e=>`${e.date}, ${siteName(e.site)}, extra job ${e.hours} h ${e.note||''}`),'',`Regular: ${hm(s.m)}`,`Extra: ${s.x} h`].join('\n')};
 const mail=(to,subject,body,label)=>`<a class="map" href="mailto:${encodeURIComponent(to||'')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}">${label}</a>`;
 function weekBox(){
-  return `<section><h2>This week's hours (since Monday)</h2>${cleanerIds().map(id=>{const s=summary(id,iso(monday())),p=people.find(x=>x.id===id),c=confirms.find(c=>c.by===id);
-    return `<div><b>${esc(p.name)}</b>: ${hm(s.m)}${s.x?' + '+s.x+' h extra':''}${c?' <span class="mute">today confirmed ✓</span>':''}${s.e.map(e=>`<div class="mute">${e.date}, ${esc(siteName(e.site))}: ${e.hours} h ${esc(e.note||'')}</div>`).join('')}${mail(p.email,'Your hours this week',sheetText(id),'Email '+esc(p.name))}</div>`}).join('')||'<p class="mute">No cleaners yet.</p>'}</section>`;
+  return `<section><h2>This week's hours (since Monday)</h2>${cleanerIds().map(id=>{const rows=week.filter(r=>r.by===id),p=people.find(x=>x.id===id);
+    return `<div><b>${esc(p.name)}</b>: ${total(rows)} h${rows.filter(r=>!r.auto||r.note!=='Usual hours').map(r=>`<div class="mute">${r.date}, ${esc(r.site)}: ${r.h} h ${esc(r.note)}</div>`).join('')}</div>`}).join('')||'<p class="mute">No cleaners yet.</p>'}</section>`;
 }
 function myDay(){
   const d=today(),v=visits.filter(x=>x.by===me.id&&iso(x.at)===d),x=extra.filter(e=>e.by===me.id&&e.date===d),m=v.reduce((a,r)=>a+mins(r),0),h=x.reduce((a,e)=>a+e.hours,0),c=confirms[0];
@@ -211,7 +241,7 @@ function home(){
   h+=sites.filter(s=>!byDay||!s.days||s.days.includes(day)).sort((a,b)=>day==='Sat'?(a.sat_order??99)-(b.sat_order??99):0).map(s=>{
     const v=visits.filter(x=>x.site===s.id&&iso(x.at)===date),st=v.some(x=>x.end)?'Done ✓':v.length?'In progress':'Not started';
     return btn('open',s.id,`<b>${esc(s.name)}</b><br><span class="mute">${esc(s.times||'Time not set')}, ${esc(hoursText(s))}. ${Object.values(s.crew||{}).map(esc).join(', ')} · ${st}</span>`,'site')}).join('')||'<p class="mute">No sites here yet.</p>';
-  if(r==='cleaner')h+=myDay();
+  if(r==='cleaner')h+=autoBox();
   if(r==='franchise')h+=`<section><h2>Supply shortages and messages</h2>${msgList(messages)}</section><section><h2>Add a site on ${day}</h2>${field('nsite','Site name','')}${field('naddr','Street address','')}${field('nhrs','Hours, e.g. 2 or 1.5','')}${field('ntime','Time, e.g. 2-5pm','')}${btn('addsite','','Add site','go')}</section>`;
   if(r==='main')h+=`<section><h2>Supply shortages and messages</h2>${msgList(messages)}</section>`;
   if(r==='main'||r==='franchise')h+=weekBox()+peopleBox();
@@ -240,6 +270,7 @@ function sitePage(){
   if(boss)h+=`<section><h2>Add a task</h2>${field('area','Area, e.g. Reception','')}${field('task','Task, e.g. Wipe front table','')}<label class="task"><input type="checkbox" id="imp"><span>⚠ This is a must-do task</span></label>${btn('addt','','Add task','go')}</section><section><h2>🔒 Contract</h2><textarea id="contract" rows="5" aria-label="Contract" placeholder="Contract notes (only the franchise owner sees this)">${esc(page.contract)}</textarea>${btn('ctr','','Save contract')}</section>`;
   h+=`<section><h2>${cleaner?'Supply shortage and messages':'Messages'}</h2>${cleaner?`<div class="row">${SUPPLIES.map(x=>btn('pick',x,(picked.includes(x)?'✓ ':'')+x,picked.includes(x)?'on':'')).join('')}</div>`:''}${field('msg',cleaner?'Other item or message':'Write a message','')}${btn('send','',cleaner?'Report shortage':'Send message','go')}${msgList(messages.filter(m=>m.site===s.id))}</section>`;
   const here=messages.filter(m=>m.site===s.id);
+  if(boss)h+=`<section><h2>Usual schedule</h2><p class="mute">Tap the days this site is cleaned. These hours then count by default, shared by the team.</p><div class="row">${DAYS.slice(0,7).map(d=>btn('sday',d,d,(s.days||[]).includes(d)?'on':'')).join('')}</div>${field('shrs'+s.id,'Hours for this site',s.hours??'','number')}${btn('shrs','','Save hours','go')}</section>`;
   h+=`<section><h2>Areas: photos and problems</h2>${PLACES.map((n,i)=>{
     const ph=page.photos.filter(p=>p.area===n),pr=here.filter(m=>m.area===n),todo=pr.filter(m=>!m.fixed).length;
     return `<details data-place="${n}" ${opened.has(n)?'open':''} style="border-top:1px solid #ddd;padding:6px 0"><summary style="min-height:36px;cursor:pointer"><b>${n}</b> <span class="mute">${ph.length?' · 📷 '+ph.length:''}${todo?' · ⚠ '+todo:''}</span></summary>
@@ -292,6 +323,12 @@ async function act(a,id){
   if(a==='pick'){picked=picked.includes(id)?picked.filter(x=>x!==id):[...picked,id];return}
   if(a==='csv'){const v=+val('rate');if(!(v>0))throw new Error('Type the pay per hour.');rate=v;try{localStorage.setItem('rate',v)}catch(e){}await timesheet(+id);note='Timesheet downloaded ✓';return}
   if(a==='profile'){await saveProfile({phone:val('mphone').slice(0,40),contact_email:val('memail').slice(0,100),contact:val('mcontact').slice(0,300)});note='Profile saved ✓';scrollTo(0,0)}
+  if(a==='sday'||a==='shrs'){const x=sites.find(x=>x.id===open),data={auto_from:x.auto_from||iso(monday())};
+    if(a==='sday'){const d=x.days||[],n=d.includes(id)?d.filter(y=>y!==id):[...d,id];data.days=n.length?n:null}
+    else{const h=+val('shrs'+open);if(!(h>0&&h<=24))throw new Error('Type the hours, like 2 or 1.5.');data.hours=h;note='Hours saved ✓'}
+    await F.updateDoc(ref('sites',open),data)}
+  if(a==='hset'){const [sid,date,i]=id.split('|'),v=i==='0'?'0':val(i),h=+v;if(v===''||!(h>=0&&h<=24))throw new Error('Type the hours, from 0 to 24.');
+    await F.setDoc(ref('days',me.id+'_'+date),{by:me.id,franchise_id:me.franchise_id,date,at:now(),changes:{[sid]:h}},{merge:true});note='Timesheet updated ✓'}
   if(a==='chat'){const body=val('chattext').slice(0,1000);if(!body)throw new Error('Type a message first.');chatTo=val('chatto')||'all';
     await F.addDoc(col('chat'),{by:me.id,by_name:me.name,team:me.franchise_id,to:chatTo,body,at:now()})}
   if(a==='newpass'){const p=val('newpass');if(p.length<8)throw new Error('Use 8 or more letters and numbers.');await A.updatePassword(auth.currentUser,p);note='Password changed.';return}
@@ -319,7 +356,7 @@ async function act(a,id){
   if(a==='xadd'){const h=+val('xh');if(!(h>0&&h<=24))throw new Error('Type the extra hours, such as 1 or 1.5.');
     await F.addDoc(col('sites',open,'extra'),{by:me.id,hours:h,note:val('xn'),date:today()});note='Extra job saved ✓'}
   if(a==='xdel'){const [sid,xid]=id.split('|');await F.deleteDoc(ref('sites',sid,'extra',xid))}
-  if(a==='dayok'){await F.setDoc(ref('days',me.id+'_'+today()),{by:me.id,franchise_id:me.franchise_id,date:today(),at:now()});note='Day confirmed ✓';scrollTo(0,0)}
+  if(a==='dayok'){await F.setDoc(ref('days',me.id+'_'+today()),{by:me.id,franchise_id:me.franchise_id,date:today(),at:now()},{merge:true});note='Day confirmed ✓';scrollTo(0,0)}
   if(a==='addsite'){const name=val('nsite');if(!name)throw new Error('Type the site name.');
     await addSite({name,address:val('naddr'),hours:+val('nhrs')>0?+val('nhrs'):null,times:val('ntime'),days:[day]})}
   if(a==='addp'){
@@ -364,6 +401,7 @@ app.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b)run((
 app.addEventListener('toggle',e=>{const n=e.target.dataset.place;if(n)e.target.open?opened.add(n):opened.delete(n)},true);
 app.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='password'&&!needSetup)run(()=>act('in'))});
 app.addEventListener('change',e=>{
+  if(e.target.id==='hdate'){hdate=e.target.value;draw();return}
   if(e.target.id==='chatto'){chatTo=e.target.value;return}
   const task=e.target.dataset.tick,file=e.target.hasAttribute('data-photo')&&e.target.files[0];
   if(task){const on=e.target.checked,r=ref('sites',open,'ticks',task+'_'+me.id+'_'+today());
