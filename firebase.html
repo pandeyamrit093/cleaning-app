@@ -55,6 +55,56 @@ const SUPPLIES=['Toilet rolls','Hand towels','Tissue paper','Hand soap','Chemica
 const ROLES={main:'Main owner',franchise:'Franchise',cleaner:'Cleaner',site:'Site owner (client)'};
 const WD=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][new Date().getDay()];
 const PLACES=['Main door','Reception','Lobby','Office area','Kitchen','Toilets','Bathroom','Changing room','Corridor'],opened=new Set();
+const MINWAGE=23.95; // NZ adult minimum from 1 April 2026
+let chat=[],mates=[],chatTo='all',chatBlocked=false,rate=MINWAGE;
+try{rate=+localStorage.getItem('rate')||MINWAGE}catch(e){}
+const teamRole=()=>me.role==='cleaner'||me.role==='franchise';
+async function loadChat(){
+  if(!teamRole())return;
+  const w=F.where,t=me.franchise_id;
+  try{
+    mates=(await list(col('users'),w('franchise_id','==',t),w('role','in',['cleaner','franchise']))).filter(p=>p.id!==me.id);
+    const got=await Promise.all([list(col('chat'),w('team','==',t),w('to','==','all')),list(col('chat'),w('to','==',me.id)),list(col('chat'),w('by','==',me.id))]);
+    chat=[...new Map(got.flat().map(m=>[m.id,m])).values()].sort((a,b)=>b.at-a.at).slice(0,30);chatBlocked=false;
+  }catch(e){console.error(e);chat=[];mates=[];chatBlocked=true}
+}
+function chatBox(){
+  if(!teamRole())return '';
+  if(chatBlocked)return '<section><h2>Team chat</h2><p class="mute">Publish the new rules in Firebase to turn this on.</p></section>';
+  const nm=id=>id==='all'?'Everyone':id===me.id?'you':(mates.find(p=>p.id===id)||{}).name||'someone';
+  return `<section><h2>Team chat</h2><label class="mute">Send to <select id="chatto" style="min-height:40px">${[{id:'all',name:'Everyone'},...mates].map(p=>`<option value="${p.id}" ${chatTo===p.id?'selected':''}>${esc(p.name)}</option>`).join('')}</select></label>${field('chattext','Write a message','')}${btn('chat','','Send','go')}${chat.map(m=>`<div><b>${esc(m.by===me.id?'You':m.by_name)}</b> <span class="mute">to ${esc(nm(m.to))}, ${iso(m.at)} ${clock(m.at)}</span><div>${esc(m.body)}</div></div>`).join('')||'<p class="mute">No messages yet.</p>'}</section>`;
+}
+const sheetBox=()=>me.role==='site'?'':`<section><h2>Timesheet for Excel</h2><label class="mute">Pay per hour, NZD (adult minimum is $${MINWAGE})<input type="number" step="0.05" min="0" id="rate" value="${rate}"></label>${btn('csv','0','Download this week')}${btn('csv','1','Download last week')}</section>`;
+async function timesheet(back){
+  const start=monday();start.setDate(start.getDate()-7*back);
+  const end=new Date(start);end.setDate(end.getDate()+7);
+  const rows=[];
+  for(const x of sites){
+    const [v,e]=await Promise.all([list(col('sites',x.id,'visits'),F.where('at','>=',F.Timestamp.fromDate(start))),list(col('sites',x.id,'extra'),F.where('date','>=',iso(start)))]);
+    for(const r of v)if(r.at<end)rows.push({by:r.by,date:iso(r.at),site:x.name,from:clock(r.at),to:r.end?clock(r.end):'',h:r.end?Math.round((r.end-r.at)/36000)/100:'',note:r.end?'':'Not finished'});
+    for(const r of e)if(r.date<iso(end))rows.push({by:r.by,date:r.date,site:x.name,from:'',to:'',h:+r.hours,note:'Extra job: '+(r.note||'')});
+  }
+  const mineOnly=me.role==='cleaner'?rows.filter(r=>r.by===me.id):rows;
+  if(!mineOnly.length)throw new Error('No hours recorded for that week.');
+  const nameOf=id=>id===me.id?me.name:(people.find(p=>p.id===id)||{}).name||'Former staff';
+  const out=[['Waikato Cleaning timesheet'],['Week starting',iso(start)]];
+  const f=t=>({f:t}),q=t=>String(t).replace(/"/g,'""');
+  for(const id of [...new Set(mineOnly.map(r=>r.by))]){
+    const mine=mineOnly.filter(r=>r.by===id).sort((a,b)=>(a.date+a.from).localeCompare(b.date+b.from));
+    out.push([],['Name',nameOf(id)],['Pay per hour (NZD)',rate]);const rr=out.length;
+    out.push(['Date','Day','Name','Site','Start','Finish','Hours','Note']);
+    const a=out.length+1;
+    for(const r of mine)out.push([r.date,new Date(r.date+'T12:00').toLocaleDateString('en-NZ',{weekday:'short'}),nameOf(id),r.site,r.from,r.to,r.h,r.note]);
+    const z=out.length,sum=(col,val)=>f(`=SUMIF(${col}${a}:${col}${z},"${q(val)}",G${a}:G${z})`);
+    out.push([]);
+    for(const d of [...new Set(mine.map(r=>new Date(r.date+'T12:00').toLocaleDateString('en-NZ',{weekday:'short'})))])out.push(['Hours on '+d,'','','','','',sum('B',d)]);
+    for(const n of [...new Set(mine.map(r=>r.site))])out.push(['Hours at '+n,'','','','','',sum('D',n)]);
+    out.push(['TOTAL HOURS IN WEEK','','','','','',f(`=SUM(G${a}:G${z})`)]);const t=out.length;
+    out.push(['Pay before tax','','','','','',f(`=ROUND(G${t}*B${rr},2)`)],['Pay at minimum wage ($'+MINWAGE+')','','','','','',f(`=ROUND(G${t}*${MINWAGE},2)`)],['More (+) or less (-) than minimum','','','','','',f(`=G${t+1}-G${t+2}`)],[f(`=IF(B${rr}<${MINWAGE},"Warning: rate is below the adult minimum wage","")`)]);
+  }
+  const cell=v=>{const t=v&&v.f?v.f:typeof v==='number'?String(v):String(v??'').replace(/^[=+\-@]/,"'$&");return '"'+t.replace(/"/g,'""')+'"'};
+  const l=document.createElement('a');l.href=URL.createObjectURL(new Blob(['\ufeff'+out.map(r=>r.map(cell).join(',')).join('\r\n')],{type:'text/csv'}));l.download='timesheet-'+iso(start)+'.csv';l.click();
+}
 let me=null,loginRole=null,open=null,note='',picked=[],day=WD,needSetup=false,ready=false;
 let sites=[],people=[],visits=[],messages=[],extra=[],confirms=[],page={tasks:[],ticks:[],photos:[],contract:''};
 const app=document.getElementById('app'),LOGO=document.getElementById('logo').innerHTML;
@@ -100,6 +150,7 @@ async function load(){
   confirms=[];
   if(role==='cleaner'){const d=await F.getDoc(ref('days',me.id+'_'+today()));if(d.exists())confirms=[{by:me.id,date:today(),at:d.data().at?.toDate()}]}
   if(role==='franchise')confirms=(await list(col('days'),w('franchise_id','==',me.id))).filter(c=>c.date===today());
+  await loadChat();
   if(open)await loadSite();
 }
 async function loadSite(){
@@ -138,7 +189,7 @@ function weekBox(){
 }
 function myDay(){
   const d=today(),v=visits.filter(x=>x.by===me.id&&iso(x.at)===d),x=extra.filter(e=>e.by===me.id&&e.date===d),m=v.reduce((a,r)=>a+mins(r),0),h=x.reduce((a,e)=>a+e.hours,0),c=confirms[0];
-  return `<section><h2>My day, ${d}</h2>${v.map(r=>`<div class="mute">${esc(siteName(r.site))}: ${r.end?hm(mins(r)):'started '+clock(r.at)+', not finished'}</div>`).join('')}<div><b>Regular: ${hm(m)}</b></div><div><b>Extra jobs: ${h} h</b></div>${x.map(e=>`<div class="row"><span style="flex:1">${esc(siteName(e.site))}: ${e.hours} h ${esc(e.note||'')}</span>${btn('xdel',e.site+'|'+e.id,'Remove')}</div>`).join('')}<div><b>Total: ${hm(m+Math.round(h*60))}</b></div>${c?`<div class="mute">Confirmed ✓ ${clock(c.at)}</div>`:''}${btn('dayok','',c?'Confirm again':'Confirm my day','go')}${mail(me.email,'My week',sheetText(me.id),'Email me this week')}${btn('csv','','Download week for Excel')}</section>`;
+  return `<section><h2>My day, ${d}</h2>${v.map(r=>`<div class="mute">${esc(siteName(r.site))}: ${r.end?hm(mins(r)):'started '+clock(r.at)+', not finished'}</div>`).join('')}<div><b>Regular: ${hm(m)}</b></div><div><b>Extra jobs: ${h} h</b></div>${x.map(e=>`<div class="row"><span style="flex:1">${esc(siteName(e.site))}: ${e.hours} h ${esc(e.note||'')}</span>${btn('xdel',e.site+'|'+e.id,'Remove')}</div>`).join('')}<div><b>Total: ${hm(m+Math.round(h*60))}</b></div>${c?`<div class="mute">Confirmed ✓ ${clock(c.at)}</div>`:''}${btn('dayok','',c?'Confirm again':'Confirm my day','go')}${mail(me.email,'My week',sheetText(me.id),'Email me this week')}</section>`;
 }
 function peopleBox(){
   const boss=me.role==='main',fr=people.filter(p=>p.role==='franchise');
@@ -161,6 +212,7 @@ function home(){
   if(r==='main')h+=`<section><h2>Supply shortages and messages</h2>${msgList(messages)}</section>`;
   if(r==='main'||r==='franchise')h+=weekBox()+peopleBox();
   if(r==='franchise')h+=`<section><details><summary>Bring sites over from the old app</summary><textarea id="imp_text" rows="4" aria-label="Old sites data" placeholder="Paste the old sites data here"></textarea>${btn('import','','Import sites')}</details></section>`;
+  h+=chatBox()+sheetBox();
   h+=`<section><h2>Change my password</h2><div class="row">${field('newpass','New password, 8 or more','','password')}${btn('newpass','','Save')}</div></section>`;
   return h+btn('reload','','Refresh');
 }
@@ -234,8 +286,9 @@ async function act(a,id){
   if(a==='day'){day=id;return}
   if(a==='open'){opened.clear();open=id;picked=[];await load();scrollTo(0,0);return}
   if(a==='pick'){picked=picked.includes(id)?picked.filter(x=>x!==id):[...picked,id];return}
-  if(a==='csv'){const rows=sheetText(me.id).split('\n').map(l=>l.split(', ').map(c=>'"'+c.replace(/"/g,'""').replace(/^[=+\-@]/,"'$&")+'"').join(',')).join('\r\n');
-    const l=document.createElement('a');l.href=URL.createObjectURL(new Blob(['﻿'+rows],{type:'text/csv'}));l.download='my-week-'+iso(monday())+'.csv';l.click();return}
+  if(a==='csv'){const v=+val('rate');if(!(v>0))throw new Error('Type the pay per hour.');rate=v;try{localStorage.setItem('rate',v)}catch(e){}await timesheet(+id);note='Timesheet downloaded ✓';return}
+  if(a==='chat'){const body=val('chattext').slice(0,1000);if(!body)throw new Error('Type a message first.');chatTo=val('chatto')||'all';
+    await F.addDoc(col('chat'),{by:me.id,by_name:me.name,team:me.franchise_id,to:chatTo,body,at:now()})}
   if(a==='newpass'){const p=val('newpass');if(p.length<8)throw new Error('Use 8 or more letters and numbers.');await A.updatePassword(auth.currentUser,p);note='Password changed.';return}
   if(a==='start')await F.addDoc(col('sites',open,'visits'),{by:me.id,by_name:me.name,at:now(),end:null});
   if(a==='end')await F.updateDoc(sub('visits',id),{end:now()});
@@ -295,7 +348,7 @@ async function run(fn,sent,probSent){
   if(open===before)app.querySelectorAll('input[id]:not([type=checkbox]),textarea#imp_text').forEach(i=>typed[i.id]=i.value);
   const imp=document.getElementById('imp'),must=imp&&imp.checked;
   draw();
-  const clear=failed?[]:({send:['msg'],addt:['task'],newpass:['newpass'],addsite:['nsite','naddr','nhrs','ntime'],addp:['pname','pemail','ppass'],xadd:['xh','xn'],import:['imp_text'],prob:Array.from(PLACES,(n,i)=>'prob'+i).filter(k=>k===probSent)})[sent]||[];
+  const clear=failed?[]:({send:['msg'],chat:['chattext'],addt:['task'],newpass:['newpass'],addsite:['nsite','naddr','nhrs','ntime'],addp:['pname','pemail','ppass'],xadd:['xh','xn'],import:['imp_text'],prob:Array.from(PLACES,(n,i)=>'prob'+i).filter(k=>k===probSent)})[sent]||[];
   for(const k in typed){const i=document.getElementById(k);if(i&&!clear.includes(k))i.value=typed[k]}
   if(must&&(failed||sent!=='addt')&&document.getElementById('imp'))document.getElementById('imp').checked=true;
   busy=false;
@@ -306,6 +359,7 @@ app.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b)run((
 app.addEventListener('toggle',e=>{const n=e.target.dataset.place;if(n)e.target.open?opened.add(n):opened.delete(n)},true);
 app.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='password'&&!needSetup)run(()=>act('in'))});
 app.addEventListener('change',e=>{
+  if(e.target.id==='chatto'){chatTo=e.target.value;return}
   const task=e.target.dataset.tick,file=e.target.hasAttribute('data-photo')&&e.target.files[0];
   if(task){const on=e.target.checked,r=ref('sites',open,'ticks',task+'_'+me.id+'_'+today());
     run(async()=>{if(on)await F.setDoc(r,{task,by:me.id,by_name:me.name,date:today()});else await F.deleteDoc(r);await loadSite()})}
