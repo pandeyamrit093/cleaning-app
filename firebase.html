@@ -163,7 +163,11 @@ async function loadSite(){
   page={tasks:tasks.sort((a,b)=>a.order-b.order),ticks,photos,contract};
 }
 
-const head=(t,sub)=>`<header><div><h1>${esc(t)}</h1><div>${esc(sub)}</div></div>${btn(open?'back':'out','',open?'Back':'Log out')}</header>`;
+const face=(p,n)=>p&&/^data:image\//.test(p.photo||'')?`<img src="${esc(p.photo)}" alt="${esc(p.name)}" style="width:${n}px;height:${n}px;border-radius:50%;object-fit:cover;flex:none">`:'';
+const contacts=p=>[p.phone?`📞 <a href="tel:${esc(p.phone)}">${esc(p.phone)}</a>`:'',`✉ <a href="mailto:${esc(p.contact_email||p.email)}">${esc(p.contact_email||p.email)}</a>`,p.contact?esc(p.contact):''].filter(Boolean).join('<br>');
+const profileBox=()=>`<section><details data-place="profile" ${opened.has('profile')?'open':''}><summary style="min-height:36px;cursor:pointer"><b>My profile</b></summary>${face(me,96)}<p class="mute">Profile photo</p><input type="file" data-face accept="image/*" aria-label="Profile photo"><p class="mute">Login email: ${esc(me.email)}</p>${field('mphone','Phone number',me.phone||'','tel')}${field('memail','Contact email',me.contact_email||'','email')}${field('mcontact','Other contact details, e.g. address or emergency contact',me.contact||'')}${btn('profile','','Save profile','go')}</details></section>`+(me.role==='cleaner'&&mates.length?`<section><h2>My team</h2>${mates.map(p=>`<div class="row">${face(p,48)}<span style="flex:1"><b>${esc(p.name)}</b><br><span class="mute">${contacts(p)}</span></span></div>`).join('')}</section>`:'');
+async function saveProfile(data){await F.updateDoc(ref('users',me.id),data);me={...me,...data}}
+const head=(t,sub)=>`<header>${open?'':face(me,48)}<div><h1>${esc(t)}</h1><div>${esc(sub)}</div></div>${btn(open?'back':'out','',open?'Back':'Log out')}</header>`;
 const alertBox=()=>note?`<section role="alert">${esc(note)}</section>`:'';
 const hoursText=s=>s.hours==null?'hours not set':s.hours+' h'+(s.hours_next==null?'':', next visit '+s.hours_next+' h');
 
@@ -194,7 +198,7 @@ function myDay(){
 function peopleBox(){
   const boss=me.role==='main',fr=people.filter(p=>p.role==='franchise');
   const roles=boss?['franchise','cleaner','site','main']:['cleaner','site'];
-  return `<section><h2>People</h2>${people.filter(p=>p.id!==me.id).map(p=>`<div class="row"><span style="flex:1"><b>${esc(p.name)}</b> <span class="mute">${ROLES[p.role]}<br>${esc(p.email)}</span></span>${btn('delp',p.id,'Remove')}</div>`).join('')}
+  return `<section><h2>People</h2>${people.filter(p=>p.id!==me.id).map(p=>`<div class="row">${face(p,48)}<span style="flex:1"><b>${esc(p.name)}</b> <span class="mute">${ROLES[p.role]}<br>${contacts(p)}</span></span>${btn('delp',p.id,'Remove')}</div>`).join('')}
   <h3>Add a login</h3>${field('pname','Name','')}${field('pemail','Email','','email')}${field('ppass','Starting password, 8 or more','')}<select id="prole" aria-label="Role">${roles.map(r=>`<option value="${r}">${ROLES[r]}</option>`).join('')}</select>${boss&&fr.length?`<div class="mute">For a cleaner or site owner, which franchise?</div><select id="pfr" aria-label="Franchise">${fr.map(f=>`<option value="${f.id}">${esc(f.name)}</option>`).join('')}</select>`:''}${btn('addp','','Create login','go')}</section>`;
 }
 function home(){
@@ -212,7 +216,7 @@ function home(){
   if(r==='main')h+=`<section><h2>Supply shortages and messages</h2>${msgList(messages)}</section>`;
   if(r==='main'||r==='franchise')h+=weekBox()+peopleBox();
   if(r==='franchise')h+=`<section><details><summary>Bring sites over from the old app</summary><textarea id="imp_text" rows="4" aria-label="Old sites data" placeholder="Paste the old sites data here"></textarea>${btn('import','','Import sites')}</details></section>`;
-  h+=chatBox()+sheetBox();
+  h+=profileBox()+chatBox()+sheetBox();
   h+=`<section><h2>Change my password</h2><div class="row">${field('newpass','New password, 8 or more','','password')}${btn('newpass','','Save')}</div></section>`;
   return h+btn('reload','','Refresh');
 }
@@ -287,6 +291,7 @@ async function act(a,id){
   if(a==='open'){opened.clear();open=id;picked=[];await load();scrollTo(0,0);return}
   if(a==='pick'){picked=picked.includes(id)?picked.filter(x=>x!==id):[...picked,id];return}
   if(a==='csv'){const v=+val('rate');if(!(v>0))throw new Error('Type the pay per hour.');rate=v;try{localStorage.setItem('rate',v)}catch(e){}await timesheet(+id);note='Timesheet downloaded ✓';return}
+  if(a==='profile'){await saveProfile({phone:val('mphone').slice(0,40),contact_email:val('memail').slice(0,100),contact:val('mcontact').slice(0,300)});note='Profile saved ✓';scrollTo(0,0)}
   if(a==='chat'){const body=val('chattext').slice(0,1000);if(!body)throw new Error('Type a message first.');chatTo=val('chatto')||'all';
     await F.addDoc(col('chat'),{by:me.id,by_name:me.name,team:me.franchise_id,to:chatTo,body,at:now()})}
   if(a==='newpass'){const p=val('newpass');if(p.length<8)throw new Error('Use 8 or more letters and numbers.');await A.updatePassword(auth.currentUser,p);note='Password changed.';return}
@@ -353,7 +358,7 @@ async function run(fn,sent,probSent){
   if(must&&(failed||sent!=='addt')&&document.getElementById('imp'))document.getElementById('imp').checked=true;
   busy=false;
 }
-const shrink=f=>new Promise((ok,no)=>{const i=new Image();i.onload=()=>{const k=Math.min(1,800/Math.max(i.width,i.height)),c=document.createElement('canvas');c.width=i.width*k;c.height=i.height*k;c.getContext('2d').drawImage(i,0,0,c.width,c.height);let q=.7,d=c.toDataURL('image/jpeg',q);while(d.length>350000&&q>.2)d=c.toDataURL('image/jpeg',q-=.1);d.length<400000?ok(d):no(new Error('Photo is too large.'))};i.onerror=()=>no(new Error('Could not read that photo.'));i.src=URL.createObjectURL(f)});
+const shrink=(f,max=800)=>new Promise((ok,no)=>{const i=new Image();i.onload=()=>{const k=Math.min(1,max/Math.max(i.width,i.height)),c=document.createElement('canvas');c.width=i.width*k;c.height=i.height*k;c.getContext('2d').drawImage(i,0,0,c.width,c.height);let q=.7,d=c.toDataURL('image/jpeg',q);while(d.length>350000&&q>.2)d=c.toDataURL('image/jpeg',q-=.1);d.length<400000?ok(d):no(new Error('Photo is too large.'))};i.onerror=()=>no(new Error('Could not read that photo.'));i.src=URL.createObjectURL(f)});
 
 app.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b)run(()=>act(b.dataset.a,b.dataset.id),b.dataset.a,'prob'+b.dataset.id)});
 app.addEventListener('toggle',e=>{const n=e.target.dataset.place;if(n)e.target.open?opened.add(n):opened.delete(n)},true);
@@ -363,6 +368,7 @@ app.addEventListener('change',e=>{
   const task=e.target.dataset.tick,file=e.target.hasAttribute('data-photo')&&e.target.files[0];
   if(task){const on=e.target.checked,r=ref('sites',open,'ticks',task+'_'+me.id+'_'+today());
     run(async()=>{if(on)await F.setDoc(r,{task,by:me.id,by_name:me.name,date:today()});else await F.deleteDoc(r);await loadSite()})}
+  if(e.target.hasAttribute('data-face')&&e.target.files[0]){const pic=e.target.files[0];run(async()=>{const photo=await shrink(pic,240);if(photo.length>=100000)throw new Error('Photo is too large.');await saveProfile({photo});note='Profile photo saved ✓';scrollTo(0,0)},'face')}
   if(file){const area=e.target.dataset.photo;run(async()=>{await F.addDoc(col('sites',open,'photos'),{by:me.id,area,data:await shrink(file),at:now()});await loadSite();note='Photo saved ✓'},'photo')}
 });
 
