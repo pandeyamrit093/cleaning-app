@@ -27,7 +27,7 @@ jobs:
           mkdir app && cd app && mkdir www assets
           cp ../firebase.html www/index.html
           npm init -y
-          npm install @capacitor/core@6.2.0 @capacitor/cli@6.2.0 @capacitor/android@6.2.0
+          npm install @capacitor/core@6.2.0 @capacitor/cli@6.2.0 @capacitor/android@6.2.0 @capacitor/local-notifications@6.1.3
           cat > capacitor.config.json <<'JSON'
           {"appId":"com.newtech.cleaning","appName":"Waikato Cleaning","webDir":"www"}
           JSON
