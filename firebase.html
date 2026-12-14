@@ -86,7 +86,7 @@ async function hoursRows(start){
   const rows=[],usual=new Set();
   for(const x of sites){
     const crew=x.cleaner_ids||[];
-    if(x.hours>0&&x.days&&x.auto_from)for(const d of dates)if(d>=x.auto_from&&x.days.includes(wd(d)))for(const by of crew){
+    if(x.hours>0&&x.auto_from)for(const d of dates)if(d>=x.auto_from&&(!x.days||x.days.includes(wd(d))))for(const by of crew){
       const c=(ch[by+'_'+d]||{})[x.id],h=c??Math.round(x.hours/crew.length*100)/100;usual.add(by+d+x.id);
       rows.push({by,date:d,site:x.name,sid:x.id,auto:true,from:'',to:'',h,note:c==null?'Usual hours':c===0?'Not done':'Changed'})}
     const [v,e]=await Promise.all([list(col('sites',x.id,'visits'),F.where('at','>=',F.Timestamp.fromDate(start))),list(col('sites',x.id,'extra'),F.where('date','>=',iso(start)))]);
@@ -98,16 +98,23 @@ async function hoursRows(start){
 let week=[],hdate='',reminded=false;
 const total=a=>Math.round(a.reduce((t,r)=>t+(+r.h||0),0)*100)/100;
 function autoBox(){
-  const days=[];for(const d=monday();iso(d)<=today();d.setDate(d.getDate()+1))days.push(iso(d));
-  const d=days.includes(hdate)?hdate:today(),rows=week.filter(r=>r.date===d);
+  const days=[];for(let i=0;i<7;i++){const x=new Date();x.setDate(x.getDate()-i);days.push(iso(x))}
+  const d=days.includes(hdate)?hdate:days[1],rows=week.filter(r=>r.date===d);
   return `<section><h2>Check my hours</h2><select id="hdate" style="min-height:40px">${days.map(x=>`<option value="${x}" ${x===d?'selected':''}>${wd(x)} ${x}</option>`).join('')}</select>${rows.map(r=>{
     if(r.auto){const i=`h_${r.sid}_${d}_${r.h}`;return `<div><b>${esc(r.site)}</b> <span class="mute">${r.note}</span>${field(i,'Hours',r.h,'number')}<div class="row">${btn('hset',r.sid+'|'+d+'|'+i,'Change hours')}${btn('hset',r.sid+'|'+d+'|0',"I didn't do it")}</div></div>`}
-    return `<div class="row"><span style="flex:1">${esc(r.site)}: ${r.h} h ${esc(r.note)}</span>${r.eid?btn('xdel',r.sid+'|'+r.eid,'Remove'):''}</div>`}).join('')||'<p class="mute">Nothing for this day.</p>'}<div><b>Day: ${total(rows)} h. This week: ${total(week)} h</b></div></section>`;
+    return `<div class="row"><span style="flex:1">${esc(r.site)}: ${r.h} h ${esc(r.note)}</span>${r.eid?btn('xdel',r.sid+'|'+r.eid,'Remove'):''}</div>`}).join('')||'<p class="mute">Nothing for this day.</p>'}<div><b>Day: ${total(rows)} h. This week: ${total(week.filter(r=>r.date>=iso(monday())))} h</b></div></section>`;
 }
 async function remind(){
   const LN=window.Capacitor?.Plugins?.LocalNotifications;
   if(!LN||reminded||me.role!=='cleaner')return;reminded=true;
-  try{if((await LN.requestPermissions()).display==='granted')await LN.schedule({notifications:[{id:1,title:'Check your hours',body:'Did you do all your sites today?',schedule:{on:{hour:18,minute:0},allowWhileIdle:true}}]})}catch(e){console.error(e)}
+  try{if((await LN.requestPermissions()).display!=='granted')return;
+    await LN.cancel({notifications:Array.from({length:14},(_,i)=>({id:i+1}))});
+    const list=[];for(let i=0;i<14;i++){const at=new Date();at.setDate(at.getDate()+i);at.setHours(8,0,0,0);if(at<new Date())continue;
+      const y=new Date(at);y.setDate(y.getDate()-1);const d=iso(y);
+      const h=total(sites.filter(x=>x.hours>0&&(x.cleaner_ids||[]).includes(me.id)&&x.auto_from&&d>=x.auto_from&&(!x.days||x.days.includes(wd(d)))).map(x=>({h:x.hours/x.cleaner_ids.length})));
+      if(h)list.push({id:i+1,title:"Yesterday's hours",body:h+' h added to your timesheet. Tap to change if different.',schedule:{at,allowWhileIdle:true}})}
+    if(list.length)await LN.schedule({notifications:list});
+  }catch(e){console.error(e)}
 }
 async function timesheet(back){
   const start=monday();start.setDate(start.getDate()-7*back);
@@ -178,8 +185,11 @@ async function load(){
   confirms=[];
   if(role==='cleaner'){const d=await F.getDoc(ref('days',me.id+'_'+today()));if(d.exists())confirms=[{by:me.id,date:today(),at:d.data().at?.toDate()}]}
   if(role==='franchise')confirms=(await list(col('days'),w('franchise_id','==',me.id))).filter(c=>c.date===today());
+  if(me.role==='franchise'){const cl=people.filter(p=>p.role==='cleaner');
+    if(cl.length)for(const x of sites.filter(x=>!x.team_set)){const data={cleaner_ids:cl.map(p=>p.id),crew:Object.fromEntries(cl.map(p=>[p.id,p.name])),team_set:true,auto_from:x.auto_from||iso(monday())};
+      await F.updateDoc(ref('sites',x.id),data);Object.assign(x,data)}}
   await loadChat();
-  if(me.role!=='site')week=await hoursRows(monday());
+  if(me.role!=='site'){const from=new Date();from.setHours(0,0,0,0);from.setDate(from.getDate()-6);week=await hoursRows(from)}
   remind();
   if(open)await loadSite();
 }
@@ -218,7 +228,7 @@ function summary(id,from){
 const sheetText=id=>{const s=summary(id,iso(monday()));return [...s.v.map(r=>`${iso(r.at)}, ${siteName(r.site)}, ${clock(r.at)} to ${clock(r.end)}, ${hm(mins(r))}`),...s.e.map(e=>`${e.date}, ${siteName(e.site)}, extra job ${e.hours} h ${e.note||''}`),'',`Regular: ${hm(s.m)}`,`Extra: ${s.x} h`].join('\n')};
 const mail=(to,subject,body,label)=>`<a class="map" href="mailto:${encodeURIComponent(to||'')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}">${label}</a>`;
 function weekBox(){
-  return `<section><h2>This week's hours (since Monday)</h2>${cleanerIds().map(id=>{const rows=week.filter(r=>r.by===id),p=people.find(x=>x.id===id);
+  return `<section><h2>This week's hours (since Monday)</h2>${cleanerIds().map(id=>{const rows=week.filter(r=>r.by===id&&r.date>=iso(monday())),p=people.find(x=>x.id===id);
     return `<div><b>${esc(p.name)}</b>: ${total(rows)} h${rows.filter(r=>!r.auto||r.note!=='Usual hours').map(r=>`<div class="mute">${r.date}, ${esc(r.site)}: ${r.h} h ${esc(r.note)}</div>`).join('')}</div>`}).join('')||'<p class="mute">No cleaners yet.</p>'}</section>`;
 }
 function myDay(){
@@ -242,6 +252,7 @@ function home(){
     const v=visits.filter(x=>x.site===s.id&&iso(x.at)===date),st=v.some(x=>x.end)?'Done ✓':v.length?'In progress':'Not started';
     return btn('open',s.id,`<b>${esc(s.name)}</b><br><span class="mute">${esc(s.times||'Time not set')}, ${esc(hoursText(s))}. ${Object.values(s.crew||{}).map(esc).join(', ')} · ${st}</span>`,'site')}).join('')||'<p class="mute">No sites here yet.</p>';
   if(r==='cleaner')h+=autoBox();
+  if(r==='franchise'&&sites.length)h+=`<section><h2>Hours for each site</h2><p class="mute">Total hours per visit. The team shares them equally.</p>${sites.map(s=>field(`all_${s.id}_${s.hours??''}`,esc(s.name),s.hours??'','number')).join('')}${btn('allhrs','','Save all hours','go')}</section>`;
   if(r==='franchise')h+=`<section><h2>Supply shortages and messages</h2>${msgList(messages)}</section><section><h2>Add a site on ${day}</h2>${field('nsite','Site name','')}${field('naddr','Street address','')}${field('nhrs','Hours, e.g. 2 or 1.5','')}${field('ntime','Time, e.g. 2-5pm','')}${btn('addsite','','Add site','go')}</section>`;
   if(r==='main')h+=`<section><h2>Supply shortages and messages</h2>${msgList(messages)}</section>`;
   if(r==='main'||r==='franchise')h+=weekBox()+peopleBox();
@@ -270,7 +281,7 @@ function sitePage(){
   if(boss)h+=`<section><h2>Add a task</h2>${field('area','Area, e.g. Reception','')}${field('task','Task, e.g. Wipe front table','')}<label class="task"><input type="checkbox" id="imp"><span>⚠ This is a must-do task</span></label>${btn('addt','','Add task','go')}</section><section><h2>🔒 Contract</h2><textarea id="contract" rows="5" aria-label="Contract" placeholder="Contract notes (only the franchise owner sees this)">${esc(page.contract)}</textarea>${btn('ctr','','Save contract')}</section>`;
   h+=`<section><h2>${cleaner?'Supply shortage and messages':'Messages'}</h2>${cleaner?`<div class="row">${SUPPLIES.map(x=>btn('pick',x,(picked.includes(x)?'✓ ':'')+x,picked.includes(x)?'on':'')).join('')}</div>`:''}${field('msg',cleaner?'Other item or message':'Write a message','')}${btn('send','',cleaner?'Report shortage':'Send message','go')}${msgList(messages.filter(m=>m.site===s.id))}</section>`;
   const here=messages.filter(m=>m.site===s.id);
-  if(boss)h+=`<section><h2>Usual schedule</h2><p class="mute">Tap the days this site is cleaned. These hours then count by default, shared by the team.</p><div class="row">${DAYS.slice(0,7).map(d=>btn('sday',d,d,(s.days||[]).includes(d)?'on':'')).join('')}</div>${field('shrs'+s.id,'Hours for this site',s.hours??'','number')}${btn('shrs','','Save hours','go')}</section>`;
+  if(boss)h+=`<section><h2>Usual schedule</h2><p class="mute">Counts every day. Tap a day to switch it off.</p><div class="row">${DAYS.slice(0,7).map(d=>btn('sday',d,d,(s.days||DAYS.slice(0,7)).includes(d)?'on':'')).join('')}</div>${field('shrs'+s.id,'Hours for this site',s.hours??'','number')}${btn('shrs','','Save hours','go')}</section>`;
   h+=`<section><h2>Areas: photos and problems</h2>${PLACES.map((n,i)=>{
     const ph=page.photos.filter(p=>p.area===n),pr=here.filter(m=>m.area===n),todo=pr.filter(m=>!m.fixed).length;
     return `<details data-place="${n}" ${opened.has(n)?'open':''} style="border-top:1px solid #ddd;padding:6px 0"><summary style="min-height:36px;cursor:pointer"><b>${n}</b> <span class="mute">${ph.length?' · 📷 '+ph.length:''}${todo?' · ⚠ '+todo:''}</span></summary>
@@ -324,9 +335,12 @@ async function act(a,id){
   if(a==='csv'){const v=+val('rate');if(!(v>0))throw new Error('Type the pay per hour.');rate=v;try{localStorage.setItem('rate',v)}catch(e){}await timesheet(+id);note='Timesheet downloaded ✓';return}
   if(a==='profile'){await saveProfile({phone:val('mphone').slice(0,40),contact_email:val('memail').slice(0,100),contact:val('mcontact').slice(0,300)});note='Profile saved ✓';scrollTo(0,0)}
   if(a==='sday'||a==='shrs'){const x=sites.find(x=>x.id===open),data={auto_from:x.auto_from||iso(monday())};
-    if(a==='sday'){const d=x.days||[],n=d.includes(id)?d.filter(y=>y!==id):[...d,id];data.days=n.length?n:null}
+    if(a==='sday'){const d=x.days||DAYS.slice(0,7),n=d.includes(id)?d.filter(y=>y!==id):[...d,id];if(!n.length)throw new Error('Keep at least one day.');data.days=n}
     else{const h=+val('shrs'+open);if(!(h>0&&h<=24))throw new Error('Type the hours, like 2 or 1.5.');data.hours=h;note='Hours saved ✓'}
     await F.updateDoc(ref('sites',open),data)}
+  if(a==='allhrs'){const changes=sites.map(x=>[x,val(`all_${x.id}_${x.hours??''}`)]).filter(([x,v])=>v!==''&&+v!==x.hours);
+    if(changes.some(([x,v])=>!(+v>0&&+v<=24)))throw new Error('Hours must be more than 0, like 2 or 1.5.');
+    for(const [x,v] of changes)await F.updateDoc(ref('sites',x.id),{hours:+v,auto_from:x.auto_from||iso(monday())});note='Hours saved ✓'}
   if(a==='hset'){const [sid,date,i]=id.split('|'),v=i==='0'?'0':val(i),h=+v;if(v===''||!(h>=0&&h<=24))throw new Error('Type the hours, from 0 to 24.');
     await F.setDoc(ref('days',me.id+'_'+date),{by:me.id,franchise_id:me.franchise_id,date,at:now(),changes:{[sid]:h}},{merge:true});note='Timesheet updated ✓'}
   if(a==='chat'){const body=val('chattext').slice(0,1000);if(!body)throw new Error('Type a message first.');chatTo=val('chatto')||'all';
