@@ -33,11 +33,19 @@ jobs:
           JSON
           npx cap add android
           sed -i 's|</manifest>|<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/><uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/><uses-permission android:name="android.permission.CAMERA"/></manifest>|' android/app/src/main/AndroidManifest.xml
-          if [ -f ../logo.png ]; then
-            convert ../logo.png -resize 760x760 -background '#33344d' -gravity center -extent 1024x1024 assets/icon-only.png
-            npm install @capacitor/assets@3.0.5
-            npx capacitor-assets generate --android --iconBackgroundColor '#33344d' --iconBackgroundColorDark '#33344d' || echo "Icon step failed, using default icon"
-          fi
+          # App icon and opening screen from logo.png (replaces the default Capacitor picture)
+          RES=android/app/src/main/res
+          for d in mdpi:48:108 hdpi:72:162 xhdpi:96:216 xxhdpi:144:324 xxxhdpi:192:432; do
+            IFS=: read n s f <<< "$d"
+            convert ../logo.png -resize x$((f*52/100)) -background none -gravity center -extent ${f}x${f} $RES/mipmap-$n/ic_launcher_foreground.png
+            convert ../logo.png -resize x$((s*80/100)) -background '#33344d' -gravity center -extent ${s}x${s} -flatten $RES/mipmap-$n/ic_launcher.png
+            cp $RES/mipmap-$n/ic_launcher.png $RES/mipmap-$n/ic_launcher_round.png
+          done
+          sed -i 's|#FFFFFF|#33344d|I' $RES/values/ic_launcher_background.xml
+          for p in $RES/drawable*/splash.png; do
+            size=$(identify -format '%wx%h' $p); w=${size%x*}; h=${size#*x}; m=$((w<h?w:h))
+            convert ../logo.png -resize x$((m*45/100)) -background '#33344d' -gravity center -extent $size -flatten $p
+          done
           cd android
           if [ -n "$KS_B64" ]; then
             ./gradlew assembleRelease
